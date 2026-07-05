@@ -20,6 +20,10 @@ const graphEdgeSchema = new mongoose.Schema({
     type: String,
     default: null
   },
+   routeId: {
+    type: String,
+    default: null
+  },
   departureTime: {
     type: String,
     default: null
@@ -30,14 +34,16 @@ const graphEdgeSchema = new mongoose.Schema({
   },
   durationMinutes: {
     type: Number,
-    required: true
+    // required: true
   },
   estimatedCost: {
     type: Number,
-    required: true
+    // required: true
   }
 });
 
 graphEdgeSchema.index({ fromStopId: 1, mode: 1, departureTime: 1 });
 
-module.exports = mongoose.model('GraphEdge', graphEdgeSchema);
+module.exports =
+  mongoose.models.GraphEdge ||
+  mongoose.model("GraphEdge", graphEdgeSchema);
