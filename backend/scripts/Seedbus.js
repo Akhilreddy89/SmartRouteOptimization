@@ -18,6 +18,14 @@
  *   "show the route's full stop list" without scanning StopTime later.
  */
 
+
+
+//First we have gtfs txt files having a comma separted value format
+//I used csv-parser for reading a txt and stored in the model as row wise
+//then store them in the mongodb
+//route stop trip stoptimes
+// for route stop sequence we use trips stoptimes and route 
+
 const fs = require('fs');
 const path = require('path');
 const csv = require('csv-parser');

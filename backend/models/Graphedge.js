@@ -38,7 +38,6 @@ const graphEdgeSchema = new mongoose.Schema({
   },
   estimatedCost: {
     type: Number,
-    // required: true
   }
 });
 
