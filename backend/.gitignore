@@ -5,3 +5,5 @@ build/
 coverage/
 *.log
 node_modules
+services/testgraph.js
+services/testpath.js
