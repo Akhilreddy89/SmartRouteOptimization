@@ -5,101 +5,101 @@
 //reuired modules
 
 
-require("dotenv").config({ path: "../.env" });
-const mongoose = require("mongoose");
-const { StopTime, Edges } = require("../models");
+// require("dotenv").config({ path: "../.env" });
+// const mongoose = require("mongoose");
+// const { StopTime, Edges } = require("../models");
 
 
 
-function timeToMinutes(time) {
-    const [h, m, s] = time.split(":").map(Number);
-    return h * 60 + m + s / 60;
-}
+// function timeToMinutes(time) {
+//     const [h, m, s] = time.split(":").map(Number);
+//     return h * 60 + m + s / 60;
+// }
 
-//Step 1 
-async function getRecords() {
-    console.log(process.env.MONGODB_URI);
-    await mongoose.connect(process.env.MONGODB_URI);
-    try {
+// //Step 1 
+// async function getRecords() {
+//     console.log(process.env.MONGODB_URI);
+//     await mongoose.connect(process.env.MONGODB_URI);
+//     try {
 
-        const records = await StopTime.find({})
-            .sort({ tripId: 1, stopSequence: 1 })
-            .cursor() //it loads 1 row at a time to ram
+//         const records = await StopTime.find({})
+//             .sort({ tripId: 1, stopSequence: 1 })
+//             .cursor() //it loads 1 row at a time to ram
 
-        let previous = null;
-        const edgeBatch = [];
+//         let previous = null;
+//         const edgeBatch = [];
 
-        // i need to build edges from here 
-        for await (const record of records) {
-            //beacuse of cursor we changed normal for loop to for await
+//         // i need to build edges from here 
+//         for await (const record of records) {
+//             //beacuse of cursor we changed normal for loop to for await
 
-            if (previous == null) {
-                previous = record;
-                continue;
-            }
-            if (previous.tripId !== record.tripId) {
-                previous = record;
-                continue;
-            }
-            //step 2 finding mode of the record
-            let mode;
+//             if (previous == null) {
+//                 previous = record;
+//                 continue;
+//             }
+//             if (previous.tripId !== record.tripId) {
+//                 previous = record;
+//                 continue;
+//             }
+//             //step 2 finding mode of the record
+//             let mode;
 
-            if (record.tripId.startsWith("bus_")) {
-                mode = "bus";
-            } else if (record.tripId.startsWith("metro_")) {
-                mode = "metro";
-            } else {
-                previous = record;
-                continue;
-            }
+//             if (record.tripId.startsWith("bus_")) {
+//                 mode = "bus";
+//             } else if (record.tripId.startsWith("metro_")) {
+//                 mode = "metro";
+//             } else {
+//                 previous = record;
+//                 continue;
+//             }
 
-            if (!record.arrivalTime || !previous.departureTime) {
-                previous = record;
-                continue;
-            }
-            const durationMinutes =
-                timeToMinutes(record.arrivalTime) -
-                timeToMinutes(previous.departureTime);
+//             if (!record.arrivalTime || !previous.departureTime) {
+//                 previous = record;
+//                 continue;
+//             }
+//             const durationMinutes =
+//                 timeToMinutes(record.arrivalTime) -
+//                 timeToMinutes(previous.departureTime);
 
-            if (!Number.isFinite(durationMinutes) || durationMinutes < 0) {
-                console.warn(
-                    `Skipping invalid duration for trip ${record.tripId}`
-                );
-                previous = record;
-                continue;
-            }
+//             if (!Number.isFinite(durationMinutes) || durationMinutes < 0) {
+//                 console.warn(
+//                     `Skipping invalid duration for trip ${record.tripId}`
+//                 );
+//                 previous = record;
+//                 continue;
+//             }
 
-            const edge = {
-                fromStopId: previous.stopId,
-                toStopId: record.stopId,
-                mode,
-                tripId: previous.tripId,
-                departureTime: previous.departureTime,
-                arrivalTime: record.arrivalTime,
-                durationMinutes
-            };
+//             const edge = {
+//                 fromStopId: previous.stopId,
+//                 toStopId: record.stopId,
+//                 mode,
+//                 tripId: previous.tripId,
+//                 departureTime: previous.departureTime,
+//                 arrivalTime: record.arrivalTime,
+//                 durationMinutes
+//             };
 
-            edgeBatch.push(edge);
-            previous = record;
+//             edgeBatch.push(edge);
+//             previous = record;
 
-            if (edgeBatch.length >= 5000) {
-                await Edges.insertMany(edgeBatch, { ordered: false });
-                edgeBatch.length = 0;
-            }
+//             if (edgeBatch.length >= 5000) {
+//                 await Edges.insertMany(edgeBatch, { ordered: false });
+//                 edgeBatch.length = 0;
+//             }
 
-        }
-        if (edgeBatch.length > 0) {
-            await Edges.insertMany(edgeBatch, { ordered: false });
-        }
-    }
-    catch (error) {
-        console.log(error);
-    }
-    finally {
-        await mongoose.disconnect();
-    }
-}
-getRecords();
+//         }
+//         if (edgeBatch.length > 0) {
+//             await Edges.insertMany(edgeBatch, { ordered: false });
+//         }
+//     }
+//     catch (error) {
+//         console.log(error);
+//     }
+//     finally {
+//         await mongoose.disconnect();
+//     }
+// }
+// getRecords();
 
 
 
@@ -418,3 +418,185 @@ getRecords();
 //     console.error(err);
 //     await mongoose.disconnect();
 //   });
+
+
+
+
+
+
+
+// scripts/buildEdges.js  (Draft 3)
+
+
+const path = require("path");
+const fs = require("fs");
+const csv = require("csv-parser");
+require("dotenv").config({ path: path.resolve(__dirname, "../.env") });
+const mongoose = require("mongoose");
+const { Stop, StopTime, Trip, Edges } = require("../models");
+
+// ---- tunables (assumptions: sanity-check them against a few trips you know) ----
+const BUS_SPEED_KMH = 22;       // running speed on the road
+const DETOUR_FACTOR = 1.3;      // straight-line distance underestimates road distance
+const DWELL_SEC = 20;           // time spent at each stop
+const MIN_HOP_SEC = 45;         // no hop is faster than this
+const DEFAULT_HOP_SEC = 120;    // used if a stop has no coordinates
+const MAX_START_HOUR = 30;      // drop trips starting at or after 30:00
+const METRO_SERVICE_ID = "WK";  // weekday timetable only, for now
+const BATCH_SIZE = 5000;
+const BUS_SPEED_MPS = (BUS_SPEED_KMH * 1000) / 3600;
+
+function toSeconds(t) {
+    const [h, m, s] = t.split(":").map(Number);
+    return h * 3600 + m * 60 + (s || 0);
+}
+
+function toHMS(sec) {
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    return [h, m, s].map(n => String(n).padStart(2, "0")).join(":");
+}
+
+function haversineMeters(lat1, lng1, lat2, lng2) {
+    const R = 6371000, rad = d => (d * Math.PI) / 180;
+    const dLat = rad(lat2 - lat1), dLng = rad(lng2 - lng1);
+    const a = Math.sin(dLat / 2) ** 2 +
+        Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLng / 2) ** 2;
+    return 2 * R * Math.asin(Math.sqrt(a));
+}
+
+function loadMetroPlatformToStation() {
+    return new Promise((resolve, reject) => {
+        const map = new Map();
+        fs.createReadStream(path.join(__dirname, "..", "gtfs_metro_raw", "stops.txt"))
+            .pipe(csv())
+            .on("data", r => {
+                if (r.location_type === "0" && r.parent_station) {
+                    map.set("metro_" + r.stop_id, "metro_" + r.parent_station);
+                }
+            })
+            .on("end", () => resolve(map))
+            .on("error", reject);
+    });
+}
+
+function makeEdge(from, to, mode, tripId, routeId, dep, arr) {
+    return {
+        fromStopId: from,
+        toStopId: to,
+        mode,
+        tripId,
+        routeId,
+        departureTime: toHMS(dep),
+        arrivalTime: toHMS(arr),
+        durationMinutes: Math.round((arr - dep) / 6) / 10
+    };
+}
+
+async function main() {
+    if (!process.env.MONGODB_URI) throw new Error("Set MONGODB_URI in .env");
+    await mongoose.connect(process.env.MONGODB_URI);
+    console.log("Connected.");
+
+    // ---- lookups ----
+    const trips = new Map();
+    for (const t of await Trip.find().select("tripId routeId serviceId mode isClone").lean()) {
+        trips.set(t.tripId, t);
+    }
+    const coords = new Map();
+    for (const s of await Stop.find({ mode: "bus" }).select("stopId location").lean()) {
+        coords.set(s.stopId, { lat: s.location.coordinates[1], lng: s.location.coordinates[0] });
+    }
+    const platformToStation = await loadMetroPlatformToStation();
+    console.log(`Lookups: ${trips.size} trips, ${coords.size} bus stops, ${platformToStation.size} metro platforms`);
+
+    const stats = {
+        trips: 0, noTrip: 0, clone: 0, lateStart: 0, metroOtherService: 0,
+        badTime: 0, missingCoord: 0, busEdges: 0, metroEdges: 0
+    };
+
+    function buildTripEdges(tripId, rows) {
+        stats.trips++;
+        const info = trips.get(tripId);
+        if (!info) { stats.noTrip++; return []; }
+        if (info.isClone) { stats.clone++; return []; }
+
+        const start = toSeconds(rows[0].departureTime);
+        if (start >= MAX_START_HOUR * 3600) { stats.lateStart++; return []; }
+
+        const out = [];
+
+        if (info.mode === "metro") {
+            if (info.serviceId !== METRO_SERVICE_ID) { stats.metroOtherService++; return []; }
+            for (let i = 0; i < rows.length - 1; i++) {
+                const a = rows[i], b = rows[i + 1];
+                const from = platformToStation.get(a.stopId) || a.stopId;
+                const to = platformToStation.get(b.stopId) || b.stopId;
+                if (from === to) continue;
+                const dep = toSeconds(a.departureTime);
+                const arr = toSeconds(b.arrivalTime);
+                if (arr < dep) { stats.badTime++; continue; }
+                out.push(makeEdge(from, to, "metro", tripId, info.routeId, dep, arr));
+                stats.metroEdges++;
+            }
+            return out;
+        }
+
+        // bus: only the first departure is trusted; the rest is computed from distance
+        let dep = start;
+        for (let i = 0; i < rows.length - 1; i++) {
+            const a = rows[i], b = rows[i + 1];
+            const ca = coords.get(a.stopId), cb = coords.get(b.stopId);
+            let travel = DEFAULT_HOP_SEC;
+            if (ca && cb) {
+                const meters = haversineMeters(ca.lat, ca.lng, cb.lat, cb.lng) * DETOUR_FACTOR;
+                travel = Math.max(MIN_HOP_SEC, meters / BUS_SPEED_MPS);
+            } else {
+                stats.missingCoord++;
+            }
+            const arr = dep + travel;
+            out.push(makeEdge(a.stopId, b.stopId, "bus", tripId, info.routeId, Math.round(dep), Math.round(arr)));
+            stats.busEdges++;
+            dep = arr + DWELL_SEC;
+        }
+        return out;
+    }
+
+    // ---- rebuild ----
+    await Edges.deleteMany({});
+
+    let batch = [];
+    async function push(edges) {
+        for (const e of edges) batch.push(e);
+        if (batch.length >= BATCH_SIZE) {
+            await Edges.insertMany(batch, { ordered: false });
+            batch = [];
+        }
+    }
+
+    const cursor = StopTime.find()
+        .select("tripId stopId stopSequence arrivalTime departureTime")
+        .sort({ tripId: 1, stopSequence: 1 })
+        .lean()
+        .cursor({ batchSize: BATCH_SIZE });
+
+    let currentTripId = null;
+    let rows = [];
+    for await (const row of cursor) {
+        if (row.tripId !== currentTripId) {
+            if (rows.length) await push(buildTripEdges(currentTripId, rows));
+            currentTripId = row.tripId;
+            rows = [];
+        }
+        rows.push(row);
+    }
+    if (rows.length) await push(buildTripEdges(currentTripId, rows));
+    if (batch.length) await Edges.insertMany(batch, { ordered: false });
+
+    console.log("Done.", stats);
+}
+
+main()
+    .catch(err => { console.error(err); process.exitCode = 1; })
+    .finally(() => mongoose.disconnect());
