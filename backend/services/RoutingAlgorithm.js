@@ -1,15 +1,18 @@
 // Draft 1 - Basic Dijkstra
 // Single route using duration-based weights
-
-const buildAdjacencyList = require("./loadGraph.js");
+// Version 1 - earliest arrival (no walking, no transfer buffer)
+const mongoose = require("mongoose");
+require("dotenv").config({
+    path: require("path").resolve(__dirname, "../.env")
+});
+const { getGraph,firstAtOrAfter,toSeconds,toTimeString } = require("./loadGraph.js");
 
 const source = "bus_RgqMpbyP";
 const destination = "bus_8i4V23bl";
 
 
 async function dijkstra(source, destination, departureTime) {
-
-    const adjList = await buildAdjacencyList();
+    const {adj:adjList} = await getGraph();
 
     if (!adjList.has(source) || !adjList.has(destination)) {
         throw new Error("Source or destination stop not found");
@@ -19,7 +22,7 @@ async function dijkstra(source, destination, departureTime) {
     const visited = new Set();
     const parent = new Map();
 
-    const startTime = timeToMinutes(departureTime);
+    const startTime = toSeconds(departureTime);
 
     // Initialize arrival times
     for (const stopId of adjList.keys()) {
@@ -51,12 +54,12 @@ async function dijkstra(source, destination, departureTime) {
 
         for (const edge of neighbours) {
 
-            const neighbour = edge.toStopId;
+            const neighbour = edge.to;
 
             if (visited.has(neighbour)) continue;
 
-            const edgeDeparture = timeToMinutes(edge.departureTime);
-            const edgeArrival = timeToMinutes(edge.arrivalTime);
+            const edgeDeparture = edge.dep;
+            const edgeArrival = edge.arr;
 
             // Cannot catch a bus that has already departed
             if (edgeDeparture < earliestArrival) continue;
@@ -98,9 +101,9 @@ function reconstructRoute(source, destination, parent) {
             mode: previous.edge.mode,
             tripId: previous.edge.tripId,
             routeId: previous.edge.routeId,
-            departureTime: previous.edge.departureTime,
-            arrivalTime: previous.edge.arrivalTime,
-            durationMinutes: previous.edge.durationMinutes
+            departureTime: previous.edge.dep,
+            arrivalTime: previous.edge.arr,
+            durationMinutes: (previous.edge.arr-previous.edge.dep)/60,
         });
 
         currentStop = previous.fromStopId;
@@ -110,51 +113,53 @@ function reconstructRoute(source, destination, parent) {
 }
 
 async function findRoute() {
+    await mongoose.connect(process.env.MONGODB_URI);
+    try {
 
-    const departureTime = "08:00:00";
+        const departureTime = "08:00:00";
 
-    const result = await dijkstra(
-        source,
-        destination,
-        departureTime
-    );
+        const result = await dijkstra(
+            source,
+            destination,
+            departureTime
+        );
 
-    const destinationArrival = result.arrivalTimes.get(destination);
+        const destinationArrival = result.arrivalTimes.get(destination);
 
-    console.log("Source:", source);
-    console.log("Destination:", destination);
-    console.log("Departure time:", departureTime);
 
-    if (destinationArrival === Infinity) {
-        console.log("No feasible route found");
-        return;
+        if (destinationArrival === Infinity) {
+            console.log("No feasible route found");
+            return;
+        }
+
+        const totalDuration = destinationArrival - result.startTime;
+        console.log("Expected arrival:", toTimeString(destinationArrival));
+        console.log("Total journey duration:", (totalDuration / 60).toFixed(2), "minutes");
+
+
+        const route = reconstructRoute(
+            source,
+            destination,
+            result.parent
+        );
+
+        console.log("\n========== OPTIMAL ROUTE ==========\n");
+
+        route.forEach((edge, index) => {
+
+            console.log(`Step ${index + 1}`);
+            console.log("From:", edge.fromStopId);
+            console.log("To:", edge.toStopId);
+            console.log("Mode:", edge.mode);
+            console.log("Trip:", edge.tripId);
+            console.log("Departure:", toTimeString(edge.departureTime));
+            console.log("Arrival:", toTimeString(edge.arrivalTime));
+            console.log("Duration:", edge.durationMinutes.toFixed(1), "min");
+            console.log("--------------------------------");
+        });
+    }finally{
+         await mongoose.disconnect();
     }
-
-    const totalDuration = destinationArrival - result.startTime;
-
-    console.log("Expected arrival:", minutesToTime(destinationArrival));
-    console.log("Total journey duration:", totalDuration.toFixed(2), "minutes");
-
-    const route = reconstructRoute(
-        source,
-        destination,
-        result.parent
-    );
-
-    console.log("\n========== OPTIMAL ROUTE ==========\n");
-
-    route.forEach((edge, index) => {
-
-        console.log(`Step ${index + 1}`);
-        console.log("From:", edge.fromStopId);
-        console.log("To:", edge.toStopId);
-        console.log("Mode:", edge.mode);
-        console.log("Trip:", edge.tripId);
-        console.log("Departure:", edge.departureTime);
-        console.log("Arrival:", edge.arrivalTime);
-        console.log("Duration:", edge.durationMinutes);
-        console.log("--------------------------------");
-    });
 }
 
 findRoute().catch(err => {
@@ -165,25 +170,3 @@ findRoute().catch(err => {
 
 
 
-
-
-
-function timeToMinutes(time) {
-    const [hours, minutes, seconds] = time.split(":").map(Number);
-
-    return hours * 60 + minutes + seconds / 60;
-}
-
-function minutesToTime(totalMinutes) {
-    const totalSeconds = Math.round(totalMinutes * 60);
-
-    const hours = Math.floor(totalSeconds / 3600);
-    const minutes = Math.floor((totalSeconds % 3600) / 60);
-    const seconds = totalSeconds % 60;
-
-    return [
-        String(hours).padStart(2, "0"),
-        String(minutes).padStart(2, "0"),
-        String(seconds).padStart(2, "0")
-    ].join(":");
-}
