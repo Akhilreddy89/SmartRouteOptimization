@@ -1,4 +1,5 @@
 // services/loadGraph.js
+//It is used as a utility for searching , Time Conversion ,Adj list and Route groups
 const { Edges } = require("../models");
 
 function toSeconds(t) {

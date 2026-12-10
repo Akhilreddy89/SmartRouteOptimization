@@ -7,3 +7,7 @@ coverage/
 node_modules
 services/testgraph.js
 services/testpath.js
+services/testsearch.js
+services/minHeap.js
+
+

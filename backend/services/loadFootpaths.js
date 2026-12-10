@@ -1,5 +1,5 @@
 // graph/loadFootpaths.js
-const { Stop } = require("../models"); // adjust to however your models index exports Stop
+const { Stop } = require("../models"); 
 
 // ---- tunables ----
 const WALK_SPEED_MPS = 1.25;      // about 4.5 km/h
